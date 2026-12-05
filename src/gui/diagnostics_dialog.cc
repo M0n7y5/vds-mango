@@ -8,13 +8,16 @@
 #include <QDialogButtonBox>
 #include <QGroupBox>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "bug_report_dialog.hh"
 #include "diagnostics_dialog.hh"
 #include "spacing.hh"
 
@@ -35,6 +38,20 @@ DiagnosticsDialog::DiagnosticsDialog(const QString &socket_path,
     QGuiApplication::clipboard()->setText(system_info);
     copy->setText("Copied");
   });
+  auto *save_report = new QPushButton(QIcon::fromTheme("document-save"),
+                                      "Save bug report...", this);
+  connect(save_report, &QPushButton::clicked, this,
+          [this, socket_path, system_info] {
+            BugReportDialog dialog(
+                socket_path, system_info,
+                [diagnostics = QPointer(this)] {
+                  if (diagnostics) {
+                    diagnostics->refresh_trace();
+                  }
+                },
+                this);
+            dialog.exec();
+          });
   auto *info_group = new QGroupBox("System information", this);
   auto *info_layout = new QVBoxLayout(info_group);
   info_layout->addWidget(
@@ -42,7 +59,11 @@ DiagnosticsDialog::DiagnosticsDialog(const QString &socket_path,
                  "addresses.",
                  this));
   info_layout->addWidget(info, 1);
-  info_layout->addWidget(copy, 0, Qt::AlignLeft);
+  auto *info_buttons = new QHBoxLayout;
+  info_buttons->addWidget(copy);
+  info_buttons->addWidget(save_report);
+  info_buttons->addStretch(1);
+  info_layout->addLayout(info_buttons);
 
   auto *intro = new QLabel(
       "Turn tracing on, reproduce the problem, then turn it off again. "

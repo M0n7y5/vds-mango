@@ -175,6 +175,14 @@ if(BUILD_TESTS)
   add_test(NAME lottie COMMAND test_lottie
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+  add_executable(test_bug_report tests/test_bug_report.cc
+                                 src/gui/bug_report.cc)
+  target_include_directories(test_bug_report
+                             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
+  target_link_libraries(test_bug_report PRIVATE vds_test_support Qt6::Core)
+  add_test(NAME bug_report COMMAND test_bug_report
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
   add_executable(test_control_client tests/test_control_client.cc
                                      src/gui/control_client.cc)
   target_include_directories(test_control_client
@@ -270,6 +278,8 @@ add_executable(
   src/gui/vds_mango.cc
   src/gui/bluetooth_input.cc
   src/gui/bluez.cc
+  src/gui/bug_report.cc
+  src/gui/bug_report_dialog.cc
   src/gui/control_client.cc
   src/gui/controller_card.cc
   src/gui/controller_dialog.cc
