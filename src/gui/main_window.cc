@@ -719,7 +719,8 @@ QString MainWindow::system_info() const {
   lines << "Service: " +
                (daemon_error_.isEmpty() ? "running" : daemon_error_);
   lines << QString("DualSense audio fix in the kernel: ") +
-               (!daemon_status_.kernel_fix    ? "not checked yet"
+               (!daemon_status_.kernel_fix
+                    ? "checked when a DualSense first connects"
                 : *daemon_status_.kernel_fix ? "yes"
                                              : "no");
   lines << "Bluetooth: " + (!bluetooth_known_     ? "not checked yet"
