@@ -20,7 +20,7 @@ install=vds-mango.install
 _tag=${pkgver/[[:alpha:]]/-&}
 _src=$pkgname-$_tag
 source=("$_src.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('8a6b827bc2deabfffea76dacf789498f8ef559cba56b1123a31ff1a1096b7375')
 
 build() {
 	cmake -S "$_src" -B build \
