@@ -12,6 +12,7 @@
 #include <QString>
 #include <QTimer>
 
+#include "bluetooth_input.hh"
 #include "bluez.hh"
 #include "control_client.hh"
 #include "control_protocol.hh"
@@ -88,6 +89,9 @@ private:
   void edit_controller(const QString &address);
   void remove_controller(const QString &address);
   void apply_assignment(const ControllerAssignment &assignment);
+  /// Asks first, then has the root helper remove the leftover setting that
+  /// switches off bluetoothd's input plugin.
+  void restore_bluetooth_input();
   void show_about();
 
   QString socket_path_;
@@ -100,6 +104,7 @@ private:
   QString daemon_error_;
   DaemonStatus daemon_status_;
   std::optional<BluetoothProblem> bluetooth_problem_;
+  BluetoothInput bluetooth_input_ = BluetoothInput::Unknown;
   bool list_pending_ = false;
   bool bluetooth_pending_ = false;
   bool daemon_known_ = false;
@@ -111,6 +116,7 @@ private:
   QWidget *banner_ = nullptr;
   QLabel *banner_text_ = nullptr;
   QPushButton *banner_setup_ = nullptr;
+  QPushButton *banner_restore_ = nullptr;
   /// The empty state, or the cards once a controller is registered.
   QStackedWidget *controller_pages_ = nullptr;
   QWidget *card_area_ = nullptr;

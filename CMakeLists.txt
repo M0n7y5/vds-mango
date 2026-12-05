@@ -203,6 +203,14 @@ if(BUILD_TESTS)
   add_test(NAME tray_model COMMAND test_tray_model
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+  add_executable(test_bluetooth_input tests/test_bluetooth_input.cc
+                                      src/gui/bluetooth_input.cc)
+  target_include_directories(test_bluetooth_input
+                             PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gui)
+  target_link_libraries(test_bluetooth_input PRIVATE vds_test_support Qt6::Core)
+  add_test(NAME bluetooth_input COMMAND test_bluetooth_input
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
   add_executable(test_steam tests/test_steam.cc)
   target_link_libraries(test_steam PRIVATE vds_test_support vds_steam)
   add_test(NAME steam COMMAND test_steam
@@ -260,6 +268,7 @@ target_link_libraries(
 add_executable(
   vds-mango
   src/gui/vds_mango.cc
+  src/gui/bluetooth_input.cc
   src/gui/bluez.cc
   src/gui/control_client.cc
   src/gui/controller_card.cc

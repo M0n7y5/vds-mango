@@ -33,6 +33,7 @@
 #include "diagnostics_dialog.hh"
 #include "lottie.hh"
 #include "main_window.hh"
+#include "setup_helper.hh"
 #include "setup_wizard.hh"
 #include "spacing.hh"
 #include "startup_animation.hh"
@@ -198,6 +199,9 @@ QWidget *MainWindow::build_banner() {
   banner_text_->setWordWrap(true);
   banner_setup_ = new QPushButton("Set up", this);
   connect(banner_setup_, &QPushButton::clicked, this, [this] { open_setup(); });
+  banner_restore_ = new QPushButton("Turn it back on", this);
+  connect(banner_restore_, &QPushButton::clicked, this,
+          [this] { restore_bluetooth_input(); });
 
   banner_ = new QWidget(this);
   auto *layout = new QHBoxLayout(banner_);
@@ -205,6 +209,7 @@ QWidget *MainWindow::build_banner() {
   layout->addWidget(warning_icon);
   layout->addWidget(banner_text_, 1);
   layout->addWidget(banner_setup_);
+  layout->addWidget(banner_restore_);
   banner_->hide();
   return banner_;
 }
@@ -496,6 +501,7 @@ void MainWindow::refresh_bluetooth() {
     bluetooth_known_ = true;
     const bool cards_change = kind_of(problem) != kind_of(bluetooth_problem_);
     bluetooth_problem_ = std::move(problem);
+    bluetooth_input_ = bluetooth_input_state();
     update_health();
     if (cards_change) {
       update_cards();
@@ -642,18 +648,29 @@ void MainWindow::update_health() {
                kernel_problem);
   }
 
+  const bool input_off =
+      bluetooth_known_ && bluetooth_input_ == BluetoothInput::Off;
   if (!bluetooth_known_) {
     show_check(bluetooth_check_, Tone::Muted, "Checking Bluetooth");
+  } else if (input_off) {
+    show_check(bluetooth_check_, Tone::Negative,
+               "Bluetooth input is switched off", kBluetoothInputOffNotice);
   } else if (!bluetooth_problem_) {
     show_check(bluetooth_check_, Tone::Positive, "Bluetooth on");
   } else {
     show_bluetooth_problem(bluetooth_check_, *bluetooth_problem_);
   }
 
-  const QString &text = !service_ok ? daemon_error_ : kernel_problem;
+  const QString input_problem =
+      input_off ? kBluetoothInputOffNotice : QString();
+  const QString &text = !service_ok                ? daemon_error_
+                        : !kernel_problem.isEmpty() ? kernel_problem
+                                                    : input_problem;
   banner_text_->setText(text);
   // Setup can start the service. It cannot change the kernel.
   banner_setup_->setVisible(!service_ok);
+  banner_restore_->setVisible(service_ok && kernel_problem.isEmpty() &&
+                              input_off);
   banner_->setVisible(!text.isEmpty());
 }
 
@@ -707,7 +724,10 @@ QString MainWindow::system_info() const {
                                              : "no");
   lines << "Bluetooth: " + (!bluetooth_known_     ? "not checked yet"
                             : !bluetooth_problem_ ? "on"
-                                                  : bluetooth_problem_->text);
+                                                  : bluetooth_problem_->text) +
+               (bluetooth_input_ == BluetoothInput::Off
+                    ? ", input switched off by a leftover setting"
+                    : "");
   if (controllers_.empty()) {
     lines << "Controllers: none registered";
   }
@@ -836,6 +856,32 @@ void MainWindow::apply_assignment(const ControllerAssignment &assignment) {
       },
       [this](const QString &error) {
         show_action_error("Save controller", error);
+      });
+}
+
+void MainWindow::restore_bluetooth_input() {
+  QMessageBox confirm(
+      QMessageBox::Question, "Turn Bluetooth input back on",
+      "Bluetooth restarts. Bluetooth keyboards, mice and headsets drop for "
+      "a few seconds.\n\nYou are asked for your password.",
+      QMessageBox::Cancel, this);
+  const QPushButton *restore_button =
+      confirm.addButton("Turn it back on", QMessageBox::AcceptRole);
+  confirm.setDefaultButton(QMessageBox::Cancel);
+  confirm.exec();
+  if (confirm.clickedButton() != restore_button) {
+    return;
+  }
+  banner_restore_->setEnabled(false);
+  run_setup_helper(
+      this, {kRestoreBluetoothInput}, [this](const QString &error) {
+        banner_restore_->setEnabled(true);
+        if (!error.isEmpty()) {
+          show_action_error("Turn Bluetooth input back on", error);
+          return;
+        }
+        show_message("Bluetooth input is back on.");
+        refresh_bluetooth();
       });
 }
 

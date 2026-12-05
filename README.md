@@ -99,6 +99,9 @@ Press PS again after the computer wakes from sleep.
   the lowest one can make the speaker crackle.
 - The line along the bottom checks the service, the kernel fix and Bluetooth.
   A banner explains a failing service or kernel fix.
+- If you used the original vds, the line may say "Bluetooth input is
+  switched off". Its leftover setting stops a DualSense from connecting, and
+  **Turn it back on** in the banner undoes it.
 - A click or any key skips the animation when the app opens.
 - **Diagnostics** holds the trace switches and a summary of your setup for
   bug reports.

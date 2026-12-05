@@ -15,6 +15,7 @@
 #include <QVBoxLayout>
 #include <QWizardPage>
 
+#include "bluetooth_input.hh"
 #include "control_protocol.hh"
 #include "setup_helper.hh"
 #include "setup_wizard.hh"
@@ -163,6 +164,15 @@ QString bluetooth_notice(const BluetoothProblem &problem) {
     break;
   }
   return notice + " A Steam Controller on its Puck can still be added.";
+}
+
+QString input_off_notice() {
+  if (bluetooth_input_state() != BluetoothInput::Off) {
+    return {};
+  }
+  return kBluetoothInputOffNotice +
+         " Close this window and choose \"Turn it back on\" in the main "
+         "window.";
 }
 
 class ControllerPage : public QWizardPage {
@@ -328,11 +338,18 @@ private:
             }
           }
           bluez_.start_discovery();
-          bluetooth_->hide();
+          const QString input_notice = input_off_notice();
+          bluetooth_->show_state(false, input_notice);
+          bluetooth_->setToolTip({});
+          bluetooth_->setVisible(!input_notice.isEmpty());
           show_candidates(std::move(candidates));
         },
         [this, found](const BluetoothProblem &problem) {
-          bluetooth_->show_state(false, bluetooth_notice(problem));
+          const QString input_notice = input_off_notice();
+          bluetooth_->show_state(
+              false, input_notice.isEmpty()
+                         ? bluetooth_notice(problem)
+                         : bluetooth_notice(problem) + " " + input_notice);
           bluetooth_->setToolTip(problem.kind ==
                                          BluetoothProblem::Kind::Failed
                                      ? problem.text
