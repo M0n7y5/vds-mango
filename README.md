@@ -136,12 +136,13 @@ on the CachyOS Discord. The thread opens only for members of the server, so
 [join the CachyOS Discord](https://discord.gg/cachyos-862292009423470592)
 first. The GitHub issue tracker is not open yet.
 
-Paste the summary from Diagnostics > Copy system info. It contains no
-Bluetooth addresses. Add your Bluetooth adapter, the game or application,
-and the steps to reproduce the problem.
-
-For a problem while playing, turn the trace switches on in Diagnostics,
-reproduce it, and turn them off again. The log is `/var/log/vdsd.log`.
+Attach a bug report: in Diagnostics choose Save bug report, start recording,
+reproduce the problem (for example press PS on the controller), and stop.
+vDS Mango saves one text file with the service log, the kernel messages
+about controllers and Bluetooth, and your setup. Bluetooth addresses, serial
+numbers, your user name and your computer's name are replaced by
+placeholders. Look through the file before you post it. Add the game or
+application and the steps to reproduce the problem.
 
 <details>
 <summary><b>Command line</b></summary>
