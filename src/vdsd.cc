@@ -1373,8 +1373,6 @@ bool handle_bt_input(VirtualPort &port, vds::BtBackend &bt_backend,
                        " gap_us=" + std::to_string(gap_us));
       }
     }
-    port.trace_state.last_input_time = read_time;
-    port.trace_state.have_last_input_time = true;
 
     const std::span buttons(report->data() + kUsbInputButtonsOffset,
                             kUsbInputButtonsSize);
@@ -1391,6 +1389,9 @@ bool handle_bt_input(VirtualPort &port, vds::BtBackend &bt_backend,
                      hex_bytes(buttons, kUsbInputButtonsSize));
     }
   }
+  // Kept while untraced: a stale stamp would make `trace on` report a gap.
+  port.trace_state.last_input_time = read_time;
+  port.trace_state.have_last_input_time = true;
 
   port.battery = vds::usb_input_battery(*report);
   const std::uint8_t headset_status = report->at(kUsbInputHeadsetOffset);
