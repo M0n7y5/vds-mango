@@ -134,6 +134,11 @@ using ReportCollector = std::function<VdsdReport()>;
 std::string assemble_report(std::span<const ReportSection> sections,
                             std::size_t max_bytes);
 
+/// A kernel message as a dmesg line, given its time since boot, when it
+/// mentions a driver or bus a controller goes through, else empty.
+std::string kernel_report_line(std::uint64_t microseconds,
+                               std::string_view message);
+
 /// buzz_address receives the controller a buzz command wants to vibrate.
 std::string handle_vdsd_control_command(
     std::string_view request, const std::string &db_path,

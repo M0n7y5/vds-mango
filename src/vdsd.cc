@@ -40,6 +40,8 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
+#include <systemd/sd-id128.h>
+#include <systemd/sd-journal.h>
 #include <systemd/sd-login.h>
 #include <unistd.h>
 
@@ -2595,8 +2597,6 @@ constexpr std::size_t kReportDbMaxBytes = 64 * 1024;
 constexpr std::size_t kReportProcModulesMaxBytes = 256 * 1024;
 constexpr std::size_t kReportDaemonLogMaxBytes = 512 * 1024;
 constexpr std::size_t kReportKernelLogMaxBytes = 256 * 1024;
-/* A shorter read of /dev/kmsg fails with EINVAL on a long record. */
-constexpr std::size_t kKmsgReadBytes = 16 * 1024;
 constexpr const char *kUdevRuleName = "72-vds-dualsense-hide.rules";
 
 /*
@@ -2918,73 +2918,53 @@ std::string report_daemon_log(const std::string &log_path) {
 }
 
 /*
- * A /dev/kmsg record as a dmesg line when it mentions a driver or bus a
- * controller goes through, else empty.
+ * From the journal: on a busy host the 256 KiB ring buffer behind /dev/kmsg
+ * loses the boot-time Bluetooth and vhci_hcd lines within hours.
  */
-std::string kernel_report_line(std::string_view record) {
-  const std::size_t semicolon = record.find(';');
-  if (semicolon == std::string_view::npos) {
-    return {};
-  }
-  /* Continuation lines after the message hold device properties. */
-  std::string_view message = record.substr(semicolon + 1);
-  message = message.substr(0, message.find('\n'));
-  std::string lower(message);
-  std::transform(lower.begin(), lower.end(), lower.begin(),
-                 [](unsigned char ch) { return std::tolower(ch); });
-  static constexpr std::string_view kWords[] = {
-      "playstation", "dualsense", "hid-steam", "hid_steam", "steam controller",
-      "054c",        "28de",      "vhci",      "usbip",     "bluetooth",
-      "hidp"};
-  bool wanted = std::any_of(std::begin(kWords), std::end(kWords),
-                            [&](std::string_view word) {
-                              return lower.find(word) != std::string::npos;
-                            });
-  for (std::size_t at = lower.find("hci"); !wanted && at != std::string::npos;
-       at = lower.find("hci", at + 1)) {
-    wanted = at + 3 < lower.size() && std::isdigit(lower[at + 3]) != 0;
-  }
-  if (!wanted) {
-    return {};
-  }
-  /* The prefix is priority,sequence,microseconds since boot,flags. */
-  const std::string_view prefix = record.substr(0, semicolon);
-  const std::size_t time_start = prefix.find(',', prefix.find(',') + 1) + 1;
-  unsigned long long microseconds = 0;
-  (void)std::from_chars(prefix.data() + time_start,
-                        prefix.data() + prefix.size(), microseconds);
-  char time[32];
-  std::snprintf(time, sizeof(time), "[%5llu.%06llu] ", microseconds / 1000000,
-                microseconds % 1000000);
-  return time + std::string(message) + "\n";
-}
-
-/* Reads what is left of this boot in the kernel's ring buffer. */
 std::string report_kernel_log() {
-  const vds::UniqueFd kmsg(
-      ::open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC));
-  if (!kmsg) {
-    return "cannot open /dev/kmsg: " + std::string(std::strerror(errno));
+  sd_journal *opened = nullptr;
+  int error =
+      sd_journal_open(&opened, SD_JOURNAL_LOCAL_ONLY | SD_JOURNAL_SYSTEM);
+  if (error < 0) {
+    return "cannot open the journal: " + std::string(std::strerror(-error));
   }
+  const std::unique_ptr<sd_journal, decltype(&sd_journal_close)> journal(
+      opened, &sd_journal_close);
+  sd_id128_t boot{};
+  error = sd_id128_get_boot(&boot);
+  if (error < 0) {
+    return "cannot read the boot ID: " + std::string(std::strerror(-error));
+  }
+  char boot_text[SD_ID128_STRING_MAX];
+  const std::string boot_match =
+      std::string("_BOOT_ID=") + sd_id128_to_string(boot, boot_text);
+  error = sd_journal_add_match(journal.get(), "_TRANSPORT=kernel", 0);
+  if (error >= 0) {
+    error = sd_journal_add_match(journal.get(), boot_match.c_str(), 0);
+  }
+  if (error < 0) {
+    return "cannot filter the journal: " + std::string(std::strerror(-error));
+  }
+  constexpr std::string_view kMessageField = "MESSAGE=";
+  constexpr std::string_view kTimeField = "_SOURCE_MONOTONIC_TIMESTAMP=";
   std::string lines;
-  std::vector<char> record(kKmsgReadBytes);
-  while (true) {
-    const ssize_t got = ::read(kmsg.get(), record.data(), record.size());
-    if (got > 0) {
-      lines += kernel_report_line(
-          std::string_view(record.data(), static_cast<std::size_t>(got)));
+  SD_JOURNAL_FOREACH(journal.get()) {
+    const void *data = nullptr;
+    std::size_t length = 0;
+    if (sd_journal_get_data(journal.get(), "MESSAGE", &data, &length) < 0) {
       continue;
     }
-    /* EPIPE: the records about to be read were overwritten meanwhile. */
-    if (got < 0 && (errno == EINTR || errno == EPIPE)) {
-      continue;
+    std::string_view message(static_cast<const char *>(data), length);
+    message.remove_prefix(kMessageField.size());
+    message = message.substr(0, message.find('\n'));
+    std::uint64_t microseconds = 0;
+    if (sd_journal_get_data(journal.get(), "_SOURCE_MONOTONIC_TIMESTAMP",
+                            &data, &length) >= 0) {
+      const std::string_view time(static_cast<const char *>(data), length);
+      (void)std::from_chars(time.data() + kTimeField.size(),
+                            time.data() + time.size(), microseconds);
     }
-    if (got < 0 && errno != EAGAIN) {
-      lines +=
-          "reading /dev/kmsg failed: " + std::string(std::strerror(errno)) +
-          "\n";
-    }
-    break;
+    lines += vds::kernel_report_line(microseconds, message);
   }
   if (lines.empty()) {
     return "no line about controllers, Bluetooth or USB/IP";

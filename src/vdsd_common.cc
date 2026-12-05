@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Jihong Min <hurryman2212@gmail.com>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <ostream>
@@ -826,6 +827,33 @@ std::string handle_vdsd_control_command(
   } catch (const std::exception &error) {
     return format_control_error_reply(error.what());
   }
+}
+
+std::string kernel_report_line(std::uint64_t microseconds,
+                               std::string_view message) {
+  std::string lower(message);
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char ch) { return std::tolower(ch); });
+  static constexpr std::string_view kWords[] = {
+      "playstation", "dualsense", "hid-steam", "hid_steam", "steam controller",
+      "054c",        "28de",      "vhci",      "usbip",     "bluetooth",
+      "hidp"};
+  bool wanted = std::any_of(std::begin(kWords), std::end(kWords),
+                            [&](std::string_view word) {
+                              return lower.find(word) != std::string::npos;
+                            });
+  for (std::size_t at = lower.find("hci"); !wanted && at != std::string::npos;
+       at = lower.find("hci", at + 1)) {
+    wanted = at + 3 < lower.size() && std::isdigit(lower[at + 3]) != 0;
+  }
+  if (!wanted) {
+    return {};
+  }
+  char time[32];
+  std::snprintf(time, sizeof(time), "[%5llu.%06llu] ",
+                static_cast<unsigned long long>(microseconds / 1000000),
+                static_cast<unsigned long long>(microseconds % 1000000));
+  return time + std::string(message) + "\n";
 }
 
 } // namespace vds

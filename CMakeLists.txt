@@ -183,6 +183,18 @@ if(BUILD_TESTS)
   add_test(NAME bug_report COMMAND test_bug_report
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+  add_executable(test_vdsd_report tests/test_vdsd_report.cc)
+  target_link_libraries(
+    test_vdsd_report
+    PRIVATE vds_test_support
+            jsonl
+            vds_common
+            vds_config
+            vds_log
+            vdsd_common)
+  add_test(NAME vdsd_report COMMAND test_vdsd_report
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
   add_executable(test_control_client tests/test_control_client.cc
                                      src/gui/control_client.cc)
   target_include_directories(test_control_client
