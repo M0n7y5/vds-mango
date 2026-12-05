@@ -2,6 +2,7 @@
 // Copyright (C) 2026 M0n7y5 <17201053+M0n7y5@users.noreply.github.com>
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 
@@ -23,8 +24,8 @@ namespace vds::gui {
 /// collected and what the app knows as one redacted text file.
 class BugReportDialog : public QDialog {
 public:
-  /// trace_restored runs once recording's trace change is undone, even when
-  /// this dialog is gone by then.
+  /// trace_restored runs when vdsd answers the restore of what recording
+  /// turned on, even when this dialog is gone by then.
   BugReportDialog(const QString &socket_path, const QString &system_info,
                   std::function<void()> trace_restored, QWidget *parent);
   ~BugReportDialog() override;
@@ -49,9 +50,8 @@ private:
   QPushButton *stop_ = nullptr;
   QTimer ticker_;
   QElapsedTimer elapsed_;
-  /// The scopes that were on before recording turned them all on. Set until
-  /// they are restored.
-  std::optional<TraceScopes> trace_before_;
+  /// The pending restore of what recording turned on, until it is sent.
+  std::optional<std::uint64_t> restore_id_;
 };
 
 } // namespace vds::gui
