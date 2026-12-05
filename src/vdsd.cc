@@ -2652,7 +2652,7 @@ std::string keep_report_tail(std::string text, std::size_t max_bytes) {
 }
 
 std::string report_file_body(const std::filesystem::path &path,
-                             std::size_t max_bytes, bool skip_comments) {
+                             std::size_t max_bytes, bool settings_only) {
   std::error_code error;
   if (!std::filesystem::exists(path, error)) {
     return error ? "cannot check: " + error.message() : "not present";
@@ -2665,17 +2665,24 @@ std::string report_file_body(const std::filesystem::path &path,
   }
   const bool cut = text.size() > max_bytes;
   text.resize(std::min(text.size(), max_bytes));
-  if (skip_comments) {
+  if (settings_only) {
     std::istringstream lines(text);
     std::string kept;
+    std::string header;
     std::string line;
     while (std::getline(lines, line)) {
       const std::size_t first = line.find_first_not_of(" \t");
-      if (first != std::string::npos && line[first] != '#') {
-        kept += line + "\n";
+      if (first == std::string::npos || line[first] == '#') {
+        continue;
       }
+      if (line[first] == '[') {
+        header = line + "\n";
+        continue;
+      }
+      kept += header + line + "\n";
+      header.clear();
     }
-    text = kept.empty() ? "only comments" : kept;
+    text = kept.empty() ? "only defaults" : kept;
   }
   if (cut) {
     text += "\n[cut after " + std::to_string(max_bytes / 1024) + " KiB]";
