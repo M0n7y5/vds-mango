@@ -22,8 +22,11 @@ const QString kSeparatedAddress =
 const QString kCompactAddress =
     "(?<![0-9A-Za-z])[0-9A-Fa-f]{12}(?![0-9A-Za-z])";
 // A Steam Controller is registered as steam:<serial>, and hid-steam logs
-// "Steam Controller '<serial>' connected".
-const QString kSerial = "[0-9A-Za-z]{1,32}(?![0-9A-Za-z])";
+// "Steam Controller '<serial>' connected". A serial such as FXA1234567B89
+// has 8 to 32 letters and digits with at least one digit, so words like
+// steam:on are not taken for one and replaced everywhere.
+const QString kSerial =
+    "(?=[0-9A-Za-z]{0,31}[0-9])[0-9A-Za-z]{8,32}(?![0-9A-Za-z])";
 const QString kSteamAddressSerial = "(?i:steam:)(?<serial>" + kSerial + ")";
 const QString kKernelSerial = "Steam Controller '(?<serial>" + kSerial + ")'";
 const QString kWordStart = "(?<![A-Za-z0-9_-])";

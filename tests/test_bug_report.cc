@@ -64,6 +64,21 @@ void test_serial_and_address_share_one_numbering() {
                "steam:controller-1 controller-2");
 }
 
+void test_word_after_steam_colon_is_not_taken_for_a_serial() {
+  VDS_CHECK_EQ(redacted("hidden steam:yes, rumble yes"),
+               "hidden steam:yes, rumble yes");
+}
+
+void test_long_word_without_a_digit_is_not_taken_for_a_serial() {
+  VDS_CHECK_EQ(redacted("state steam:disconnected, pad disconnected"),
+               "state steam:disconnected, pad disconnected");
+}
+
+void test_short_word_with_a_digit_is_not_taken_for_a_serial() {
+  VDS_CHECK_EQ(redacted("seen on steam:hci0, adapter hci0"),
+               "seen on steam:hci0, adapter hci0");
+}
+
 void test_home_user_and_host_become_placeholders() {
   VDS_CHECK_EQ(redacted("/home/montys/.config by montys on Cachy-Box",
                         {.user = "montys",
@@ -101,6 +116,9 @@ void run_tests() {
   test_adapter_address_is_numbered_apart_from_controllers();
   test_serial_in_a_kernel_log_line_matches_its_steam_address();
   test_serial_and_address_share_one_numbering();
+  test_word_after_steam_colon_is_not_taken_for_a_serial();
+  test_long_word_without_a_digit_is_not_taken_for_a_serial();
+  test_short_word_with_a_digit_is_not_taken_for_a_serial();
   test_home_user_and_host_become_placeholders();
   test_user_name_inside_a_longer_word_is_kept();
   test_unknown_compact_hex_is_kept();
