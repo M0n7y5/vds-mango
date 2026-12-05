@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Jihong Min <hurryman2212@gmail.com>
 
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -19,6 +21,7 @@ namespace {
 
 constexpr const char *kBluezService = "org.bluez";
 constexpr const char *kBluezRootPath = "/";
+constexpr const char *kBluezAdapterInterface = "org.bluez.Adapter1";
 constexpr const char *kBluezDeviceInterface = "org.bluez.Device1";
 constexpr const char *kDbusObjectManagerInterface =
     "org.freedesktop.DBus.ObjectManager";
@@ -349,21 +352,9 @@ get_device_string_property(DBusConnection *connection, const std::string &path,
   return read_dbus_variant_string(&root);
 }
 
-} // namespace
-
-namespace vds {
-
-std::optional<std::string> bluez_device_modalias(const std::string &address) {
-  const std::string normalized_address = normalize_bluetooth_address(address);
-  DBusConnectionPtr connection = open_system_bus();
-  const auto path = find_device_path(connection.get(), normalized_address);
-  if (!path) {
-    return std::nullopt;
-  }
-  return get_device_string_property(connection.get(), *path, "Modalias");
-}
-
-std::vector<ControllerTarget> list_bluez_controller_targets() {
+void for_each_bluez_interface(
+    const std::function<void(const char *interface,
+                             DBusMessageIter *properties)> &visit) {
   DBusConnectionPtr connection = open_system_bus();
   DBusMessagePtr call(::dbus_message_new_method_call(
       kBluezService, kBluezRootPath, kDbusObjectManagerInterface,
@@ -377,11 +368,10 @@ std::vector<ControllerTarget> list_bluez_controller_targets() {
                        "failed to query BlueZ objects", kBluezQueryTimeoutMs);
   DBusMessageIter root;
   if (!::dbus_message_iter_init(reply.get(), &root)) {
-    return {};
+    return;
   }
   require_message_type(&root, DBUS_TYPE_ARRAY, "BlueZ object list");
 
-  std::vector<ControllerTarget> targets;
   DBusMessageIter objects;
   ::dbus_message_iter_recurse(&root, &objects);
   while (::dbus_message_iter_get_arg_type(&objects) != DBUS_TYPE_INVALID) {
@@ -411,20 +401,113 @@ std::vector<ControllerTarget> list_bluez_controller_targets() {
       require_message_type(&interface_entry, DBUS_TYPE_ARRAY,
                            "BlueZ interface properties");
 
-      if (std::strcmp(interface, kBluezDeviceInterface) == 0) {
-        DBusMessageIter properties;
-        ::dbus_message_iter_recurse(&interface_entry, &properties);
-        if (auto target = read_controller_target(&properties)) {
-          targets.push_back(std::move(*target));
-        }
-      }
+      DBusMessageIter properties;
+      ::dbus_message_iter_recurse(&interface_entry, &properties);
+      visit(interface, &properties);
 
       ::dbus_message_iter_next(&interfaces);
     }
 
     ::dbus_message_iter_next(&objects);
   }
+}
+
+struct BluezProperties {
+  std::map<std::string, std::string> strings;
+  std::map<std::string, bool> bools;
+};
+
+BluezProperties read_bluez_properties(DBusMessageIter *properties) {
+  BluezProperties values;
+  while (::dbus_message_iter_get_arg_type(properties) != DBUS_TYPE_INVALID) {
+    require_message_type(properties, DBUS_TYPE_DICT_ENTRY, "BlueZ property");
+
+    DBusMessageIter property;
+    ::dbus_message_iter_recurse(properties, &property);
+    const std::string name = read_dbus_string(&property, "BlueZ property name");
+    if (!::dbus_message_iter_next(&property)) {
+      throw std::runtime_error("missing BlueZ property value");
+    }
+    if (const auto text = read_dbus_variant_string(&property)) {
+      values.strings[name] = *text;
+    } else if (const auto flag = read_dbus_variant_bool(&property)) {
+      values.bools[name] = *flag;
+    }
+
+    ::dbus_message_iter_next(properties);
+  }
+  return values;
+}
+
+bool property_flag(const BluezProperties &properties, const std::string &name) {
+  const auto found = properties.bools.find(name);
+  return found != properties.bools.end() && found->second;
+}
+
+std::string property_text(const BluezProperties &properties,
+                          const std::string &name) {
+  const auto found = properties.strings.find(name);
+  return found == properties.strings.end() ? "" : found->second;
+}
+
+} // namespace
+
+namespace vds {
+
+std::optional<std::string> bluez_device_modalias(const std::string &address) {
+  const std::string normalized_address = normalize_bluetooth_address(address);
+  DBusConnectionPtr connection = open_system_bus();
+  const auto path = find_device_path(connection.get(), normalized_address);
+  if (!path) {
+    return std::nullopt;
+  }
+  return get_device_string_property(connection.get(), *path, "Modalias");
+}
+
+std::vector<ControllerTarget> list_bluez_controller_targets() {
+  std::vector<ControllerTarget> targets;
+  for_each_bluez_interface(
+      [&](const char *interface, DBusMessageIter *properties) {
+        if (std::strcmp(interface, kBluezDeviceInterface) != 0) {
+          return;
+        }
+        if (auto target = read_controller_target(properties)) {
+          targets.push_back(std::move(*target));
+        }
+      });
   return targets;
+}
+
+BluezState read_bluez_state() {
+  BluezState state;
+  for_each_bluez_interface([&](const char *interface, DBusMessageIter *iter) {
+    const bool adapter = std::strcmp(interface, kBluezAdapterInterface) == 0;
+    if (!adapter && std::strcmp(interface, kBluezDeviceInterface) != 0) {
+      return;
+    }
+    const BluezProperties properties = read_bluez_properties(iter);
+    const std::string address = property_text(properties, "Address");
+    if (adapter) {
+      state.adapters.push_back({
+          .address = address,
+          .powered = property_flag(properties, "Powered"),
+      });
+      return;
+    }
+    if (!controller_profile_from_modalias(property_text(properties, "Modalias"))
+             .has_value()) {
+      return;
+    }
+    state.controllers.push_back({
+        .address = address,
+        .name = property_text(properties, "Name"),
+        .paired = property_flag(properties, "Paired"),
+        .bonded = property_flag(properties, "Bonded"),
+        .trusted = property_flag(properties, "Trusted"),
+        .connected = property_flag(properties, "Connected"),
+    });
+  });
+  return state;
 }
 
 bool disconnect_bluez_device(const std::string &address) {

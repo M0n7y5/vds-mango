@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Jihong Min <hurryman2212@gmail.com>
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
@@ -106,12 +107,40 @@ struct TargetQuery {
 /// Lists the controllers that can be registered.
 using ControllerTargetLister =
     std::function<std::vector<ControllerTarget>(const TargetQuery &query)>;
+
+/// The report command's reply carries at most this much report text.
+inline constexpr std::size_t kReportMaxBytes = 1024 * 1024;
+
+struct ReportSection {
+  std::string title;
+  std::string body;
+};
+
+/// What vdsd reads for a bug report, outside the control handler.
+struct VdsdReport {
+  /// Short facts, before the replies the handler adds.
+  std::vector<ReportSection> sections;
+  /// The large logs, last so the size cap cuts them first.
+  std::vector<ReportSection> logs;
+  /// The Bluetooth adapters' addresses, which the GUI redacts as adapters
+  /// rather than controllers.
+  std::vector<std::string> adapters;
+};
+using ReportCollector = std::function<VdsdReport()>;
+
+/// The report text: each section under a "== title ==" line. Bodies are
+/// made valid UTF-8, and a body past max_bytes is cut at a line end with a
+/// note saying how much was left out.
+std::string assemble_report(std::span<const ReportSection> sections,
+                            std::size_t max_bytes);
+
 /// buzz_address receives the controller a buzz command wants to vibrate.
 std::string handle_vdsd_control_command(
     std::string_view request, const std::string &db_path,
     std::span<const VdsdControlControllerStatus> controllers,
     std::span<const VdsdControlPortStatus> ports,
     const ControllerTargetLister &list_targets,
+    const ReportCollector &collect_report,
     const VdsdControlDaemonStatus &daemon, std::uint32_t &trace_flags,
     bool &reload_requested, std::string &buzz_address, Logger &logger);
 

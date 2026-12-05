@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 
 #include "vds_config.hh"
 
@@ -74,6 +75,13 @@ struct DaemonStatus {
   std::optional<bool> kernel_fix = std::nullopt;
 };
 
+/// What vdsd collected for a bug report, before redaction.
+struct DaemonReport {
+  QString text;
+  /// The Bluetooth adapters' addresses, to tell them from controllers.
+  QStringList adapters;
+};
+
 /// The controller cannot connect because this kernel's hid-playstation lacks
 /// the Bluetooth audio fix.
 bool kernel_fix_missing(const ControllerStatus &controller);
@@ -102,6 +110,7 @@ QByteArray trace_request(const QString &scope, bool enabled);
 QByteArray status_request();
 /// Asks vdsd to vibrate a connected controller briefly.
 QByteArray buzz_request(const QString &address);
+QByteArray report_request();
 
 /// The parsers throw std::runtime_error carrying the daemon's own error text
 /// when the reply is {"OK":false,...}, or a description of the malformed reply.
@@ -112,5 +121,6 @@ void parse_detach_reply(const QByteArray &reply);
 TraceScopes parse_trace_reply(const QByteArray &reply);
 DaemonStatus parse_status_reply(const QByteArray &reply);
 void parse_buzz_reply(const QByteArray &reply);
+DaemonReport parse_report_reply(const QByteArray &reply);
 
 } // namespace vds::gui

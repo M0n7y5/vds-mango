@@ -13,6 +13,7 @@
 
 #include <QByteArray>
 #include <QFile>
+#include <QStringList>
 #include <QTemporaryDir>
 
 #include "control_protocol.hh"
@@ -44,6 +45,9 @@ public:
 
   /// What the last request for targets asked of vdsd.
   const vds::TargetQuery &target_query() const { return target_query_; }
+
+  /// What vdsd reads for the next report command.
+  void set_report(vds::VdsdReport report) { report_ = std::move(report); }
 
   /// From now on asking bluetoothd fails, as on a PC without an adapter.
   void take_bluetoothd_down() { bluetoothd_down_ = true; }
@@ -95,6 +99,7 @@ public:
           });
           return targets;
         },
+        [this] { return report_; },
         vds::VdsdControlDaemonStatus{.version = "1.2.3",
                                      .kernel_fix = kernel_fix_},
         trace_flags_, reload_requested, buzzed_, logger_);
@@ -111,6 +116,7 @@ private:
   std::string buzzed_;
   vds::TargetQuery target_query_;
   bool bluetoothd_down_ = false;
+  vds::VdsdReport report_;
 };
 
 std::string error_of(Daemon &daemon, const QByteArray &request,
@@ -543,6 +549,80 @@ void test_steam_controller_without_a_known_name_is_called_one() {
       "Steam Controller");
 }
 
+void test_report_carries_what_vdsd_read_and_its_replies() {
+  Daemon daemon;
+  daemon.set_report({
+      .sections = {{.title = "Kernel modules",
+                    .body = "vhci_hcd 69632 0 - Live"}},
+      .logs = {{.title = "Kernel log", .body = "[    1.000000] hidp\n"}},
+      .adapters = {},
+  });
+  VDS_CHECK_EQ(
+      vds::gui::parse_report_reply(daemon.handle(vds::gui::report_request()))
+          .text.toStdString(),
+      "== Kernel modules ==\n"
+      "vhci_hcd 69632 0 - Live\n"
+      "\n"
+      "== Reply to list ==\n"
+      "no controller registered\n"
+      "\n"
+      "== Reply to status ==\n"
+      "{\"OK\":true,\"error\":\"\",\"version\":\"1.2.3\","
+      "\"kernel_fix\":\"unknown\"}\n"
+      "\n"
+      "== Kernel log ==\n"
+      "[    1.000000] hidp\n"
+      "\n");
+}
+
+void test_report_names_the_adapters_to_redact() {
+  Daemon daemon;
+  daemon.set_report(
+      {.sections = {}, .logs = {}, .adapters = {"00:1A:7D:DA:71:13"}});
+  VDS_CHECK(
+      vds::gui::parse_report_reply(daemon.handle(vds::gui::report_request()))
+          .adapters == QStringList{"00:1A:7D:DA:71:13"});
+}
+
+void test_report_past_the_cap_says_what_was_cut() {
+  Daemon daemon;
+  std::string log;
+  while (log.size() < 2 * vds::kReportMaxBytes) {
+    log += "2026-12-05T14:03:11.123+01:00|output|DEBUG|haptics frame\n";
+  }
+  daemon.set_report({.sections = {},
+                     .logs = {{.title = "vdsd log", .body = log}},
+                     .adapters = {}});
+  const QString text =
+      vds::gui::parse_report_reply(daemon.handle(vds::gui::report_request()))
+          .text;
+  VDS_CHECK(static_cast<std::size_t>(text.toUtf8().size()) <=
+            vds::kReportMaxBytes);
+  VDS_CHECK(text.endsWith("more bytes left out to keep the report under "
+                          "1024 KiB]\n\n"));
+}
+
+void test_report_request_with_an_unknown_field_is_refused() {
+  Daemon daemon;
+  VDS_CHECK_EQ(error_of(daemon, "{\"command\":\"report\",\"verbose\":true}\n",
+                        [](const QByteArray &reply) {
+                          (void)vds::gui::parse_report_reply(reply);
+                        }),
+               "unknown JSON field in control request: verbose");
+}
+
+void test_report_reply_cut_before_its_end_is_refused() {
+  Daemon daemon;
+  const QByteArray reply = daemon.handle(vds::gui::report_request());
+  std::string error;
+  try {
+    (void)vds::gui::parse_report_reply(reply.left(reply.size() / 2));
+  } catch (const std::exception &failure) {
+    error = failure.what();
+  }
+  VDS_CHECK_EQ(error, "the report from vdsd arrived incomplete");
+}
+
 void run_tests() {
   test_daemon_accepts_the_attach_request_and_gui_reads_the_reply();
   test_listed_controller_keeps_the_attached_profile_and_ports();
@@ -576,6 +656,11 @@ void run_tests() {
   test_buzz_for_a_controller_that_is_off_surfaces_the_daemon_error_text();
   test_buzz_is_refused_while_a_game_plays_through_the_controller();
   test_steam_controller_without_a_known_name_is_called_one();
+  test_report_carries_what_vdsd_read_and_its_replies();
+  test_report_names_the_adapters_to_redact();
+  test_report_past_the_cap_says_what_was_cut();
+  test_report_request_with_an_unknown_field_is_refused();
+  test_report_reply_cut_before_its_end_is_refused();
 }
 
 } // namespace vds::test

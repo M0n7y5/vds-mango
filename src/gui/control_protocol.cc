@@ -189,6 +189,10 @@ QByteArray buzz_request(const QString &address) {
   return request_line(QJsonObject{{"command", "buzz"}, {"address", address}});
 }
 
+QByteArray report_request() {
+  return request_line(QJsonObject{{"command", "report"}});
+}
+
 std::vector<ControllerStatus> parse_list_reply(const QByteArray &reply) {
   std::vector<ControllerStatus> controllers;
   for (const QJsonObject &object : reply_objects(reply)) {
@@ -266,6 +270,20 @@ DaemonStatus parse_status_reply(const QByteArray &reply) {
                         ? std::nullopt
                         : std::optional(kernel_fix == "yes"),
   };
+}
+
+DaemonReport parse_report_reply(const QByteArray &reply) {
+  // vdsd stops writing at its deadline, so a cut reply lacks its line end.
+  if (!reply.endsWith('\n')) {
+    throw std::runtime_error("the report from vdsd arrived incomplete");
+  }
+  const QJsonObject object = command_reply(reply);
+  DaemonReport report{.text = require_string(object, "report"), .adapters = {}};
+  const QJsonArray adapters = require_array(object, "adapters");
+  for (qsizetype i = 0; i < adapters.size(); ++i) {
+    report.adapters << adapters.at(i).toString();
+  }
+  return report;
 }
 
 } // namespace vds::gui

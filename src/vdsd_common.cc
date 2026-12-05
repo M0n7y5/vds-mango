@@ -601,13 +601,7 @@ std::string handle_trace_control_request(std::span<const JsonlField> fields,
   return format_control_trace_reply(true, "", trace_flags);
 }
 
-std::string
-handle_status_control_request(std::span<const JsonlField> fields,
-                              const VdsdControlDaemonStatus &daemon) {
-  constexpr std::string_view context = "control request";
-  static constexpr std::string_view expected[] = {"command"};
-  reject_unknown_jsonl_fields(fields, expected, context);
-
+std::string format_control_status_reply(const VdsdControlDaemonStatus &daemon) {
   std::string reply = "{";
   reply += jsonl_bool_field("OK", true);
   reply += ',';
@@ -619,6 +613,110 @@ handle_status_control_request(std::span<const JsonlField> fields,
                                             : *daemon.kernel_fix ? "yes"
                                                                  : "no");
   reply += "}\n";
+  return reply;
+}
+
+std::string
+handle_status_control_request(std::span<const JsonlField> fields,
+                              const VdsdControlDaemonStatus &daemon) {
+  constexpr std::string_view context = "control request";
+  static constexpr std::string_view expected[] = {"command"};
+  reject_unknown_jsonl_fields(fields, expected, context);
+  return format_control_status_reply(daemon);
+}
+
+/* The length of the UTF-8 sequence text starts with, 0 when invalid. */
+std::size_t utf8_sequence_length(std::string_view text) {
+  const auto byte = [&](std::size_t i) {
+    return static_cast<unsigned char>(text[i]);
+  };
+  const unsigned char lead = byte(0);
+  if (lead < 0x80) {
+    return 1;
+  }
+  const std::size_t length = lead >= 0xC2 && lead <= 0xDF   ? 2
+                             : lead >= 0xE0 && lead <= 0xEF ? 3
+                             : lead >= 0xF0 && lead <= 0xF4 ? 4
+                                                            : 0;
+  if (length == 0 || text.size() < length) {
+    return 0;
+  }
+  for (std::size_t i = 1; i < length; ++i) {
+    if ((byte(i) & 0xC0) != 0x80) {
+      return 0;
+    }
+  }
+  /* Overlong forms, UTF-16 surrogates and code points past U+10FFFF. */
+  const unsigned char second = byte(1);
+  if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second > 0x9F) ||
+      (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second > 0x8F)) {
+    return 0;
+  }
+  return length;
+}
+
+/* Qt's JSON parser refuses a whole reply over one invalid byte. */
+std::string valid_utf8(std::string_view text) {
+  std::string valid;
+  valid.reserve(text.size());
+  while (!text.empty()) {
+    const std::size_t length = utf8_sequence_length(text);
+    if (length == 0) {
+      valid += '?';
+      text.remove_prefix(1);
+      continue;
+    }
+    valid += text.substr(0, length);
+    text.remove_prefix(length);
+  }
+  return valid;
+}
+
+std::string handle_report_control_request(
+    std::span<const JsonlField> fields, const std::string &db_path,
+    std::span<const VdsdControlControllerStatus> controllers,
+    const ReportCollector &collect_report,
+    const VdsdControlDaemonStatus &daemon, Logger &logger) {
+  constexpr std::string_view context = "control request";
+  static constexpr std::string_view expected[] = {"command"};
+  reject_unknown_jsonl_fields(fields, expected, context);
+
+  VdsdReport collected = collect_report();
+  std::vector<ReportSection> sections = std::move(collected.sections);
+  std::string list_reply;
+  try {
+    list_reply =
+        format_control_list_reply(load_config_db(db_path), controllers);
+    if (list_reply.empty()) {
+      list_reply = "no controller registered\n";
+    }
+  } catch (const std::exception &error) {
+    list_reply = std::string("not available: ") + error.what() + "\n";
+  }
+  sections.push_back({.title = "Reply to list", .body = list_reply});
+  sections.push_back({.title = "Reply to status",
+                      .body = format_control_status_reply(daemon)});
+  for (auto &log : collected.logs) {
+    sections.push_back(std::move(log));
+  }
+  const std::string report = assemble_report(sections, kReportMaxBytes);
+  logger.log(vds::LogScope::Control, LogLevel::Info,
+             "bug report collected bytes=" + std::to_string(report.size()));
+
+  std::string reply = "{";
+  reply += jsonl_bool_field("OK", true);
+  reply += ',';
+  reply += jsonl_string_field("error", "");
+  reply += ',';
+  reply += jsonl_string_field("report", report);
+  reply += ",\"adapters\":[";
+  for (std::size_t i = 0; i < collected.adapters.size(); ++i) {
+    if (i > 0) {
+      reply += ',';
+    }
+    reply += jsonl_string_value(collected.adapters[i]);
+  }
+  reply += "]}\n";
   return reply;
 }
 
@@ -651,11 +749,42 @@ std::string handle_buzz_control_request(
   return format_control_address_reply(true, "", address);
 }
 
+std::string assemble_report(std::span<const ReportSection> sections,
+                            std::size_t max_bytes) {
+  /* Room for every heading and cut note once the bodies used up the rest. */
+  constexpr std::size_t kHeadroomBytes = 4096;
+  const std::size_t body_budget =
+      max_bytes - std::min(max_bytes, kHeadroomBytes);
+  std::string report;
+  for (const auto &section : sections) {
+    report += "== " + section.title + " ==\n";
+    std::string body = valid_utf8(section.body);
+    if (!body.empty() && !body.ends_with('\n')) {
+      body += '\n';
+    }
+    const std::size_t room = body_budget - std::min(body_budget, report.size());
+    if (body.size() > room) {
+      const std::size_t line_end =
+          room == 0 ? std::string::npos : body.rfind('\n', room - 1);
+      const std::size_t kept = line_end == std::string::npos ? 0 : line_end + 1;
+      report += body.substr(0, kept);
+      report += "[cut: " + std::to_string(body.size() - kept) +
+                " more bytes left out to keep the report under " +
+                std::to_string(max_bytes / 1024) + " KiB]\n";
+    } else {
+      report += body;
+    }
+    report += '\n';
+  }
+  return report;
+}
+
 std::string handle_vdsd_control_command(
     std::string_view request, const std::string &db_path,
     std::span<const VdsdControlControllerStatus> controllers,
     std::span<const VdsdControlPortStatus> ports,
     const ControllerTargetLister &list_targets,
+    const ReportCollector &collect_report,
     const VdsdControlDaemonStatus &daemon, std::uint32_t &trace_flags,
     bool &reload_requested, std::string &buzz_address, Logger &logger) {
   try {
@@ -685,6 +814,10 @@ std::string handle_vdsd_control_command(
     }
     if (command == "buzz") {
       return handle_buzz_control_request(fields, controllers, buzz_address);
+    }
+    if (command == "report") {
+      return handle_report_control_request(fields, db_path, controllers,
+                                           collect_report, daemon, logger);
     }
 
     logger.log(vds::LogScope::Control, LogLevel::Warn,

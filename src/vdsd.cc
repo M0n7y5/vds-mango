@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -119,6 +122,8 @@ constexpr unsigned kMaxAcceptFailures = 16;
  */
 constexpr auto kControlClientTimeout = std::chrono::milliseconds(200);
 constexpr std::size_t kControlRequestMaxBytes = 4096;
+/* Replies up to this size fit the default socket buffer. */
+constexpr std::size_t kControlReplyBufferSlack = 64 * 1024;
 constexpr std::size_t kMaxPendingAudioChunks = 8;
 constexpr std::size_t kFreshPendingAudioChunks = 4;
 constexpr std::size_t kMaxPendingControlWrites = 16;
@@ -2584,6 +2589,439 @@ void reconcile_controller_configs(std::vector<VirtualPort> &ports,
   controllers = std::move(next_controllers);
 }
 
+/* A bug report is capped per source, and the whole at vds::kReportMaxBytes. */
+constexpr std::size_t kReportFileMaxBytes = 16 * 1024;
+constexpr std::size_t kReportDbMaxBytes = 64 * 1024;
+constexpr std::size_t kReportProcModulesMaxBytes = 256 * 1024;
+constexpr std::size_t kReportDaemonLogMaxBytes = 512 * 1024;
+constexpr std::size_t kReportKernelLogMaxBytes = 256 * 1024;
+/* A shorter read of /dev/kmsg fails with EINVAL on a long record. */
+constexpr std::size_t kKmsgReadBytes = 16 * 1024;
+constexpr const char *kUdevRuleName = "72-vds-dualsense-hide.rules";
+
+/*
+ * At most max_bytes of a file, from its end when tail is set. Reads with a
+ * bound because /proc files report a size of 0.
+ */
+std::string read_report_file(const std::filesystem::path &path,
+                             std::size_t max_bytes, bool tail) {
+  const vds::UniqueFd fd(
+      ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  if (!fd) {
+    throw std::runtime_error(std::strerror(errno));
+  }
+  off_t start = 0;
+  struct stat info {};
+  if (tail && ::fstat(fd.get(), &info) == 0 &&
+      static_cast<std::size_t>(info.st_size) > max_bytes) {
+    start = info.st_size - static_cast<off_t>(max_bytes);
+  }
+  std::string text(max_bytes, '\0');
+  std::size_t used = 0;
+  while (used < max_bytes) {
+    const ssize_t got = ::pread(fd.get(), text.data() + used, max_bytes - used,
+                                start + static_cast<off_t>(used));
+    if (got < 0 && errno == EINTR) {
+      continue;
+    }
+    if (got < 0) {
+      throw std::runtime_error(std::strerror(errno));
+    }
+    if (got == 0) {
+      break;
+    }
+    used += static_cast<std::size_t>(got);
+  }
+  text.resize(used);
+  if (start > 0) {
+    /* The first line starts before the window. */
+    const std::size_t line_end = text.find('\n');
+    text.erase(0, line_end == std::string::npos ? text.size() : line_end + 1);
+  }
+  return text;
+}
+
+/* The last max_bytes of text, starting at a line. */
+std::string keep_report_tail(std::string text, std::size_t max_bytes) {
+  if (text.size() <= max_bytes) {
+    return text;
+  }
+  const std::size_t line_start = text.find('\n', text.size() - max_bytes) + 1;
+  return "[" + std::to_string(line_start) + " earlier bytes left out]\n" +
+         text.substr(line_start);
+}
+
+std::string report_file_body(const std::filesystem::path &path,
+                             std::size_t max_bytes, bool skip_comments) {
+  std::error_code error;
+  if (!std::filesystem::exists(path, error)) {
+    return error ? "cannot check: " + error.message() : "not present";
+  }
+  std::string text;
+  try {
+    text = read_report_file(path, max_bytes + 1, false);
+  } catch (const std::exception &read_error) {
+    return std::string("cannot read: ") + read_error.what();
+  }
+  const bool cut = text.size() > max_bytes;
+  text.resize(std::min(text.size(), max_bytes));
+  if (skip_comments) {
+    std::istringstream lines(text);
+    std::string kept;
+    std::string line;
+    while (std::getline(lines, line)) {
+      const std::size_t first = line.find_first_not_of(" \t");
+      if (first != std::string::npos && line[first] != '#') {
+        kept += line + "\n";
+      }
+    }
+    text = kept.empty() ? "only comments" : kept;
+  }
+  if (cut) {
+    text += "\n[cut after " + std::to_string(max_bytes / 1024) + " KiB]";
+  }
+  return text.empty() ? "empty" : text;
+}
+
+struct ProcessName {
+  std::string pid;
+  std::string comm;
+};
+
+std::vector<ProcessName>
+processes_named(std::initializer_list<std::string_view> names) {
+  std::vector<ProcessName> found;
+  std::error_code error;
+  for (const auto &entry :
+       std::filesystem::directory_iterator("/proc", error)) {
+    const std::string pid = entry.path().filename().string();
+    if (!vds::is_decimal_number(pid)) {
+      continue;
+    }
+    std::string comm;
+    std::getline(std::ifstream(entry.path() / "comm"), comm);
+    if (std::find(names.begin(), names.end(), comm) != names.end()) {
+      found.push_back({.pid = pid, .comm = comm});
+    }
+  }
+  return found;
+}
+
+std::string report_versions(std::optional<bool> kernel_fix,
+                            bool kernel_fix_remembered) {
+  const std::string module = playstation_module_build();
+  std::string text = "vdsd " + std::string(vds::kVersion) + "\n";
+  text += "kernel " + kernel_build() + "\n";
+  text += "hid_playstation srcversion: " +
+          (module.empty() ? "unknown (not loaded, or built in)" : module) +
+          "\n";
+  text += std::string("kernel fix: ") +
+          (!kernel_fix   ? "not tested yet on this kernel"
+           : *kernel_fix ? "yes"
+                         : "no") +
+          "\n";
+  text += std::string("kernel fix remembered: ") +
+          (kernel_fix_remembered ? "yes" : "no");
+  return text;
+}
+
+std::string report_modules() {
+  static constexpr std::string_view kModules[] = {
+      "vhci_hcd", "usbip_core", "usbip_host", "hid_playstation", "hid_steam"};
+  std::string modules;
+  try {
+    modules =
+        read_report_file("/proc/modules", kReportProcModulesMaxBytes, false);
+  } catch (const std::exception &error) {
+    return std::string("cannot read /proc/modules: ") + error.what();
+  }
+  std::string text;
+  std::vector<std::string_view> loaded;
+  std::istringstream lines(modules);
+  std::string line;
+  while (std::getline(lines, line)) {
+    const std::string name = line.substr(0, line.find(' '));
+    const auto known =
+        std::find(std::begin(kModules), std::end(kModules), name);
+    if (known == std::end(kModules) && !name.starts_with("usbip")) {
+      continue;
+    }
+    if (known != std::end(kModules)) {
+      loaded.push_back(*known);
+    }
+    /* The last field is the load address, zero for non-root anyway. */
+    text += line.substr(0, line.rfind(' ')) + "\n";
+  }
+  for (const std::string_view name : kModules) {
+    if (std::find(loaded.begin(), loaded.end(), name) != loaded.end()) {
+      continue;
+    }
+    std::error_code error;
+    const bool built_in = std::filesystem::exists(
+        std::filesystem::path("/sys/module") / name, error);
+    text += std::string(name) + (built_in ? " built in\n" : " not loaded\n");
+  }
+  return text;
+}
+
+std::string report_bluetoothd() {
+  std::string text;
+  for (const auto &process : processes_named({"bluetoothd"})) {
+    std::string command;
+    try {
+      command = read_report_file("/proc/" + process.pid + "/cmdline",
+                                 kReportFileMaxBytes, false);
+    } catch (const std::exception &error) {
+      command = std::string("cannot read its command line: ") + error.what();
+    }
+    std::replace(command.begin(), command.end(), '\0', ' ');
+    while (command.ends_with(' ')) {
+      command.pop_back();
+    }
+    text += "pid " + process.pid + ": " + command + "\n";
+  }
+  return text.empty() ? "not running" : text;
+}
+
+std::string report_bluetooth_drop_ins() {
+  std::string text;
+  for (const char *directory : {"/etc/systemd/system/bluetooth.service.d",
+                                "/run/systemd/system/bluetooth.service.d"}) {
+    std::vector<std::filesystem::path> files;
+    std::error_code error;
+    for (const auto &entry :
+         std::filesystem::directory_iterator(directory, error)) {
+      if (entry.path().extension() == ".conf") {
+        files.push_back(entry.path());
+      }
+    }
+    std::sort(files.begin(), files.end());
+    if (files.empty()) {
+      text += std::string("no .conf files in ") + directory + "\n";
+    }
+    for (const auto &file : files) {
+      text += "--- " + file.string() + " ---\n" +
+              report_file_body(file, kReportFileMaxBytes, false) + "\n";
+    }
+  }
+  return text;
+}
+
+std::string report_bluez_config() {
+  std::string text;
+  for (const char *file :
+       {"/etc/bluetooth/input.conf", "/etc/bluetooth/main.conf"}) {
+    text += std::string("--- ") + file + " without comments ---\n" +
+            report_file_body(file, kReportFileMaxBytes, true) + "\n";
+  }
+  return text;
+}
+
+std::string yes_no(bool value) { return value ? "yes" : "no"; }
+
+std::string report_bluez_devices(std::span<const ControllerRuntime> controllers,
+                                 std::vector<std::string> &adapters) {
+  vds::BluezState state;
+  try {
+    state = vds::read_bluez_state();
+  } catch (const std::exception &error) {
+    return std::string("bluetoothd did not answer: ") + error.what();
+  }
+  std::string text;
+  for (const auto &adapter : state.adapters) {
+    adapters.push_back(adapter.address);
+    text += "adapter " + adapter.address + ": powered " +
+            yes_no(adapter.powered) + "\n";
+  }
+  if (state.adapters.empty()) {
+    text += "no Bluetooth adapter\n";
+  }
+  for (const auto &device : state.controllers) {
+    text += device.address + " \"" + device.name + "\": paired " +
+            yes_no(device.paired) + ", bonded " + yes_no(device.bonded) +
+            ", trusted " + yes_no(device.trusted) + ", connected " +
+            yes_no(device.connected) + "\n";
+  }
+  for (const auto &controller : controllers) {
+    const std::string &address = controller.config.address;
+    const bool known = std::any_of(
+        state.controllers.begin(), state.controllers.end(),
+        [&](const vds::BluezDeviceState &device) {
+          return std::equal(device.address.begin(), device.address.end(),
+                            address.begin(), address.end(),
+                            [](unsigned char left, unsigned char right) {
+                              return std::tolower(left) == right;
+                            });
+        });
+    if (!vds::is_steam_address(address) && !known) {
+      text += address + ": registered with vdsd, unknown to bluetoothd\n";
+    }
+  }
+  return text;
+}
+
+std::string report_hidden_markers() {
+  std::vector<std::string> names;
+  std::error_code error;
+  for (const auto &entry :
+       std::filesystem::directory_iterator(kHiddenPadDir, error)) {
+    names.push_back(entry.path().filename().string());
+  }
+  if (error) {
+    return std::string(kHiddenPadDir) + ": " + error.message();
+  }
+  std::sort(names.begin(), names.end());
+  std::string text;
+  for (const auto &name : names) {
+    text += name + "\n";
+  }
+  return text.empty() ? "none" : text;
+}
+
+std::string report_udev_rule() {
+  std::string text;
+  for (const char *directory :
+       {"/etc/udev/rules.d", "/run/udev/rules.d", "/usr/local/lib/udev/rules.d",
+        "/usr/lib/udev/rules.d"}) {
+    const auto path = std::filesystem::path(directory) / kUdevRuleName;
+    std::error_code error;
+    if (std::filesystem::exists(path, error)) {
+      text += "installed: " + path.string() + "\n";
+    }
+  }
+  return text.empty() ? std::string(kUdevRuleName) + " is not installed" : text;
+}
+
+std::string report_steam() {
+  std::string pids;
+  for (const auto &process : processes_named({"steam"})) {
+    pids += (pids.empty() ? "" : ", ") + process.pid;
+  }
+  return pids.empty() ? "not running" : "running, pid " + pids;
+}
+
+std::string report_daemon_log(const std::string &log_path) {
+  std::string log;
+  try {
+    log = read_report_file(log_path, kReportDaemonLogMaxBytes, true);
+  } catch (const std::exception &error) {
+    return "cannot read " + log_path + ": " + error.what();
+  }
+  const std::size_t started = log.rfind("|daemon|INFO|started socket=");
+  if (started == std::string::npos) {
+    return "This vdsd's start is not in the last " +
+           std::to_string(kReportDaemonLogMaxBytes / 1024) + " KiB of " +
+           log_path + ", or the log was rotated since. Its last lines:\n" + log;
+  }
+  const std::size_t line_start = log.rfind('\n', started);
+  return log.substr(line_start == std::string::npos ? 0 : line_start + 1);
+}
+
+/*
+ * A /dev/kmsg record as a dmesg line when it mentions a driver or bus a
+ * controller goes through, else empty.
+ */
+std::string kernel_report_line(std::string_view record) {
+  const std::size_t semicolon = record.find(';');
+  if (semicolon == std::string_view::npos) {
+    return {};
+  }
+  /* Continuation lines after the message hold device properties. */
+  std::string_view message = record.substr(semicolon + 1);
+  message = message.substr(0, message.find('\n'));
+  std::string lower(message);
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char ch) { return std::tolower(ch); });
+  static constexpr std::string_view kWords[] = {
+      "playstation", "dualsense", "hid-steam", "hid_steam", "steam controller",
+      "054c",        "28de",      "vhci",      "usbip",     "bluetooth",
+      "hidp"};
+  bool wanted = std::any_of(std::begin(kWords), std::end(kWords),
+                            [&](std::string_view word) {
+                              return lower.find(word) != std::string::npos;
+                            });
+  for (std::size_t at = lower.find("hci"); !wanted && at != std::string::npos;
+       at = lower.find("hci", at + 1)) {
+    wanted = at + 3 < lower.size() && std::isdigit(lower[at + 3]) != 0;
+  }
+  if (!wanted) {
+    return {};
+  }
+  /* The prefix is priority,sequence,microseconds since boot,flags. */
+  const std::string_view prefix = record.substr(0, semicolon);
+  const std::size_t time_start = prefix.find(',', prefix.find(',') + 1) + 1;
+  unsigned long long microseconds = 0;
+  (void)std::from_chars(prefix.data() + time_start,
+                        prefix.data() + prefix.size(), microseconds);
+  char time[32];
+  std::snprintf(time, sizeof(time), "[%5llu.%06llu] ", microseconds / 1000000,
+                microseconds % 1000000);
+  return time + std::string(message) + "\n";
+}
+
+/* Reads what is left of this boot in the kernel's ring buffer. */
+std::string report_kernel_log() {
+  const vds::UniqueFd kmsg(
+      ::open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+  if (!kmsg) {
+    return "cannot open /dev/kmsg: " + std::string(std::strerror(errno));
+  }
+  std::string lines;
+  std::vector<char> record(kKmsgReadBytes);
+  while (true) {
+    const ssize_t got = ::read(kmsg.get(), record.data(), record.size());
+    if (got > 0) {
+      lines += kernel_report_line(
+          std::string_view(record.data(), static_cast<std::size_t>(got)));
+      continue;
+    }
+    /* EPIPE: the records about to be read were overwritten meanwhile. */
+    if (got < 0 && (errno == EINTR || errno == EPIPE)) {
+      continue;
+    }
+    if (got < 0 && errno != EAGAIN) {
+      lines +=
+          "reading /dev/kmsg failed: " + std::string(std::strerror(errno)) +
+          "\n";
+    }
+    break;
+  }
+  if (lines.empty()) {
+    return "no line about controllers, Bluetooth or USB/IP";
+  }
+  return keep_report_tail(std::move(lines), kReportKernelLogMaxBytes);
+}
+
+vds::VdsdReport
+collect_bug_report(std::span<const ControllerRuntime> controllers,
+                   const std::string &db_path, const std::string &log_path,
+                   std::optional<bool> kernel_fix, bool kernel_fix_remembered) {
+  vds::VdsdReport report;
+  const std::string bluez = report_bluez_devices(controllers, report.adapters);
+  report.sections = {
+      {.title = "Versions",
+       .body = report_versions(kernel_fix, kernel_fix_remembered)},
+      {.title = "Kernel modules", .body = report_modules()},
+      {.title = "bluetoothd", .body = report_bluetoothd()},
+      {.title = "bluetooth.service drop-ins",
+       .body = report_bluetooth_drop_ins()},
+      {.title = "BlueZ configuration", .body = report_bluez_config()},
+      {.title = "BlueZ devices", .body = bluez},
+      {.title = "Controller database " + db_path,
+       .body = report_file_body(db_path, kReportDbMaxBytes, false)},
+      {.title = "Hidden controllers in " + std::string(kHiddenPadDir),
+       .body = report_hidden_markers()},
+      {.title = "udev rule", .body = report_udev_rule()},
+      {.title = "Steam", .body = report_steam()},
+  };
+  report.logs = {
+      {.title = "vdsd log " + log_path, .body = report_daemon_log(log_path)},
+      {.title = "Kernel log of this boot, filtered",
+       .body = report_kernel_log()},
+  };
+  return report;
+}
+
 // Root, members of the vds group and users logged in on a local seat may
 // control the daemon. SSH-only users and service accounts are refused.
 bool control_peer_allowed(int client_fd) {
@@ -2636,7 +3074,9 @@ void refuse_control_client(int client_fd) {
 void handle_control_client(int control_fd, std::span<VirtualPort> ports,
                            std::span<ControllerRuntime> controllers,
                            const std::string &db_path,
+                           const std::string &log_path,
                            std::optional<bool> kernel_fix,
+                           bool kernel_fix_remembered,
                            std::uint32_t &trace_flags, bool &reload_requested,
                            Clock::time_point &puck_claim_until,
                            vds::Logger &logger, unsigned &accept_failures) {
@@ -2727,6 +3167,22 @@ void handle_control_client(int control_fd, std::span<VirtualPort> ports,
 
   const auto send_reply = [&](const std::string &text) {
     try {
+      /*
+       * A bug report outgrows the default socket buffer, and a full buffer
+       * makes the loop wait on the client until the deadline. Root may grow
+       * the buffer past wmem_max, so the whole reply is queued at once. A
+       * reply cut at the deadline does not parse in the GUI, so the cut is
+       * not silent.
+       */
+      if (text.size() > kControlReplyBufferSlack) {
+        const int buffer_bytes =
+            static_cast<int>(text.size() + kControlReplyBufferSlack);
+        if (::setsockopt(client_fd.get(), SOL_SOCKET, SO_SNDBUFFORCE,
+                         &buffer_bytes, sizeof(buffer_bytes)) < 0) {
+          (void)::setsockopt(client_fd.get(), SOL_SOCKET, SO_SNDBUF,
+                             &buffer_bytes, sizeof(buffer_bytes));
+        }
+      }
       const auto now = Clock::now();
       const int reply_timeout_ms =
           now >= deadline
@@ -2826,6 +3282,10 @@ void handle_control_client(int control_fd, std::span<VirtualPort> ports,
           puck_claim_until = Clock::now() + kPuckClaimHold;
         }
         return list_controller_targets(controllers, query.bluetooth);
+      },
+      [&] {
+        return collect_bug_report(controllers, db_path, log_path, kernel_fix,
+                                  kernel_fix_remembered);
       },
       vds::VdsdControlDaemonStatus{.version = vds::kVersion,
                                    .kernel_fix = kernel_fix},
@@ -3142,11 +3602,12 @@ int run_daemon(const Options &options, vds::Logger &logger) {
         if ((revents & EPOLLIN) != 0) {
           handle_control_client(
               control_fd.get(), ports, controllers, options.db_path,
+              options.log_path,
               sharing == BluetoothSharing::Unknown
                   ? std::nullopt
                   : std::optional(sharing == BluetoothSharing::Supported),
-              trace_flags, reload_requested, puck_claim_until, logger,
-              control_accept_failures);
+              kernel_fix_remembered, trace_flags, reload_requested,
+              puck_claim_until, logger, control_accept_failures);
         }
         if ((revents & (EPOLLERR | EPOLLHUP)) != 0) {
           throw std::runtime_error("control socket epoll error");
