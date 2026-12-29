@@ -76,19 +76,56 @@ UsbInputReport input_report_with_battery_byte(std::uint8_t status) {
 void test_battery_level_counts_ten_percent_steps() {
   const auto battery = usb_input_battery(input_report_with_battery_byte(0x08));
   VDS_CHECK(battery.has_value());
-  VDS_CHECK_EQ(battery->percent, 85u);
+  VDS_CHECK(battery->percent.has_value());
+  VDS_CHECK_EQ(*battery->percent, 85u);
   VDS_CHECK_EQ(battery->charging, false);
+  VDS_CHECK_EQ(battery_status_name(battery->status),
+               std::string_view("discharging"));
 }
 
 void test_battery_on_the_cable_reports_charging() {
   const auto battery = usb_input_battery(input_report_with_battery_byte(0x13));
   VDS_CHECK(battery.has_value());
-  VDS_CHECK_EQ(battery->percent, 35u);
+  VDS_CHECK(battery->percent.has_value());
+  VDS_CHECK_EQ(*battery->percent, 35u);
   VDS_CHECK_EQ(battery->charging, true);
+  VDS_CHECK_EQ(battery_status_name(battery->status),
+               std::string_view("charging"));
+}
+
+void test_battery_full_reports_full_state() {
+  const auto battery = usb_input_battery(input_report_with_battery_byte(0x2a));
+  VDS_CHECK(battery.has_value());
+  VDS_CHECK(battery->percent.has_value());
+  VDS_CHECK_EQ(*battery->percent, 100u);
+  VDS_CHECK_EQ(battery->charging, true);
+  VDS_CHECK_EQ(battery_status_name(battery->status), std::string_view("full"));
 }
 
 void test_battery_charging_fault_reports_no_level() {
-  VDS_CHECK(!usb_input_battery(input_report_with_battery_byte(0xa4)));
+  const auto fault = usb_input_battery(input_report_with_battery_byte(0xa4));
+  VDS_CHECK(fault.has_value());
+  VDS_CHECK(!fault->percent.has_value());
+  VDS_CHECK_EQ(fault->charging, false);
+  VDS_CHECK_EQ(battery_status_name(fault->status),
+               std::string_view("voltage_or_temp_fault"));
+
+  const auto temp = usb_input_battery(input_report_with_battery_byte(0xb0));
+  VDS_CHECK(temp.has_value());
+  VDS_CHECK(!temp->percent.has_value());
+  VDS_CHECK_EQ(battery_status_name(temp->status),
+               std::string_view("temp_error"));
+
+  const auto err = usb_input_battery(input_report_with_battery_byte(0xf0));
+  VDS_CHECK(err.has_value());
+  VDS_CHECK(!err->percent.has_value());
+  VDS_CHECK_EQ(battery_status_name(err->status),
+               std::string_view("charging_error"));
+
+  const auto unk = usb_input_battery(input_report_with_battery_byte(0x50));
+  VDS_CHECK(unk.has_value());
+  VDS_CHECK(!unk->percent.has_value());
+  VDS_CHECK_EQ(battery_status_name(unk->status), std::string_view("unknown"));
 }
 
 // The first 46 bytes of report 0x20 as a DualSense on update 0630 sends it.
@@ -128,6 +165,7 @@ void run_tests() {
   test_bt_input_accepts_minimum_frame();
   test_battery_level_counts_ten_percent_steps();
   test_battery_on_the_cable_reports_charging();
+  test_battery_full_reports_full_state();
   test_battery_charging_fault_reports_no_level();
   test_firmware_info_reads_the_version_the_kernel_driver_reads();
   test_firmware_info_reads_the_update_version_sony_publishes();
@@ -139,6 +177,7 @@ void run_tests() {
   test_bt_input_accepts_minimum_frame();
   test_battery_level_counts_ten_percent_steps();
   test_battery_on_the_cable_reports_charging();
+  test_battery_full_reports_full_state();
   test_battery_charging_fault_reports_no_level();
   test_firmware_info_reads_the_version_the_kernel_driver_reads();
   test_firmware_info_reads_the_update_version_sony_publishes();
