@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "vds_config.hh"
+#include "vds_protocol.hh"
 
 namespace vds {
 
@@ -36,9 +37,10 @@ struct VdsdControlControllerStatus {
   bool connected = false;
   std::string path;
   std::string error;
-  /// Live state of a connected controller. No battery level means unknown.
+  /// Live state of a connected controller. No battery level means unknown or a charging fault.
   std::optional<unsigned> battery_percent = std::nullopt;
   bool charging = false;
+  std::optional<BatteryStatus> battery_status = std::nullopt;
   bool headset = false;
   bool mic_muted = false;
   /// The version Sony's updater shows as four hex digits, such as 0630.

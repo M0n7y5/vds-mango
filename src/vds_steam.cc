@@ -183,14 +183,14 @@ std::uint8_t hat(std::uint32_t buttons) {
 }
 
 std::uint8_t battery_status(const std::optional<BatteryState> &battery) {
-  if (!battery) {
+  if (!battery || !battery->percent) {
     return kDsBatteryFull;
   }
-  if (battery->charging && battery->percent >= 100) {
+  if (battery->charging && *battery->percent >= 100) {
     return kDsBatteryCharged | kDsBatteryFull;
   }
   const auto steps =
-      static_cast<std::uint8_t>(std::min(battery->percent / 10, 10u));
+      static_cast<std::uint8_t>(std::min(*battery->percent / 10, 10u));
   return battery->charging ? kDsBatteryCharging | steps : steps;
 }
 
@@ -231,11 +231,23 @@ SteamInputTranslator::translate(std::span<const std::uint8_t> report) {
   if (report.size() >= 3 && report[0] == kBatteryReportId) {
     const unsigned percent = std::min<unsigned>(report[2], 100);
     if (report[1] == kChargeDischarging) {
-      battery_ = BatteryState{.percent = percent, .charging = false};
+      battery_ = BatteryState{
+          .percent = percent,
+          .charging = false,
+          .status = BatteryStatus::Discharging,
+      };
     } else if (report[1] == kChargeCharging) {
-      battery_ = BatteryState{.percent = percent, .charging = true};
+      battery_ = BatteryState{
+          .percent = percent,
+          .charging = true,
+          .status = BatteryStatus::Charging,
+      };
     } else if (report[1] == kChargeDone) {
-      battery_ = BatteryState{.percent = 100, .charging = true};
+      battery_ = BatteryState{
+          .percent = 100u,
+          .charging = true,
+          .status = BatteryStatus::Full,
+      };
     }
     return std::nullopt;
   }

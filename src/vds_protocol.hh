@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "vds/ds5_protocol.h"
@@ -53,11 +54,43 @@ struct AudioChunk {
   bool has_haptics_signal = false;
 };
 
+enum class BatteryStatus {
+  Discharging,
+  Charging,
+  Full,
+  VoltageOrTempFault,
+  TempError,
+  ChargingError,
+  Unknown,
+};
+
 struct BatteryState {
-  unsigned percent = 0;
+  /// Battery charge in percent, or empty during a charging fault / unknown state.
+  std::optional<unsigned> percent = std::nullopt;
   /// On the cable: charging or full.
   bool charging = false;
+  BatteryStatus status = BatteryStatus::Unknown;
 };
+
+inline constexpr std::string_view battery_status_name(BatteryStatus status) {
+  switch (status) {
+  case BatteryStatus::Discharging:
+    return "discharging";
+  case BatteryStatus::Charging:
+    return "charging";
+  case BatteryStatus::Full:
+    return "full";
+  case BatteryStatus::VoltageOrTempFault:
+    return "voltage_or_temp_fault";
+  case BatteryStatus::TempError:
+    return "temp_error";
+  case BatteryStatus::ChargingError:
+    return "charging_error";
+  case BatteryStatus::Unknown:
+    return "unknown";
+  }
+  return "unknown";
+}
 
 struct FirmwareInfo {
   /// 0xAABBCCCC for version AA.BB.CCCC. hid-playstation logs it as fw_version.
@@ -75,7 +108,7 @@ std::optional<std::span<const std::uint8_t, kMicOpusSize>>
 bt_mic_opus_payload(std::span<const std::uint8_t> packet);
 std::optional<UsbInputReport>
 bt_input_to_usb_input(std::span<const std::uint8_t> packet);
-/// Empty while the controller reports a charging fault.
+/// Decodes charge level and charging/fault state from DualSense status[0].
 std::optional<BatteryState> usb_input_battery(const UsbInputReport &report);
 /// The feature report hid-playstation reads the firmware version from.
 inline constexpr std::uint8_t kFirmwareInfoReportId = 0x20;

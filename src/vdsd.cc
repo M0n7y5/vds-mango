@@ -3210,10 +3210,12 @@ void handle_control_client(int control_fd, std::span<VirtualPort> ports,
         .connected = controller.virtual_connected,
         .path = controller.virtual_connected ? controller.device : "",
         .error = controller.virtual_connected ? "" : controller.last_error,
-        .battery_percent = port && port->battery
-                               ? std::optional(port->battery->percent)
-                               : std::nullopt,
+        .battery_percent = port && port->battery ? port->battery->percent
+                                                 : std::nullopt,
         .charging = port && port->battery && port->battery->charging,
+        .battery_status = port && port->battery
+                              ? std::optional(port->battery->status)
+                              : std::nullopt,
         .headset = port && port->headset_plugged,
         .mic_muted = port && port->mic_muted,
         .firmware = firmware ? std::optional(firmware->update_version)

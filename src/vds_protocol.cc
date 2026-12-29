@@ -489,18 +489,52 @@ bt_input_to_usb_input(std::span<const std::uint8_t> packet) {
 
 std::optional<BatteryState> usb_input_battery(const UsbInputReport &report) {
   // Read like hid-playstation does: the low nibble counts 10% steps, the high
-  // nibble is 0 discharging, 1 charging, 2 full and anything else a fault.
+  // nibble carries the charging or protection/fault state.
   const std::uint8_t status = report[kUsbInputBatteryOffset];
   const unsigned percent = std::min((status & 0x0fu) * 10 + 5, 100u);
   switch (status >> 4) {
   case 0x0:
-    return BatteryState{.percent = percent, .charging = false};
+    return BatteryState{
+        .percent = percent,
+        .charging = false,
+        .status = BatteryStatus::Discharging,
+    };
   case 0x1:
-    return BatteryState{.percent = percent, .charging = true};
+    return BatteryState{
+        .percent = percent,
+        .charging = true,
+        .status = BatteryStatus::Charging,
+    };
   case 0x2:
-    return BatteryState{.percent = 100, .charging = true};
+    return BatteryState{
+        .percent = 100u,
+        .charging = true,
+        .status = BatteryStatus::Full,
+    };
+  case 0xa:
+    return BatteryState{
+        .percent = std::nullopt,
+        .charging = false,
+        .status = BatteryStatus::VoltageOrTempFault,
+    };
+  case 0xb:
+    return BatteryState{
+        .percent = std::nullopt,
+        .charging = false,
+        .status = BatteryStatus::TempError,
+    };
+  case 0xf:
+    return BatteryState{
+        .percent = std::nullopt,
+        .charging = false,
+        .status = BatteryStatus::ChargingError,
+    };
   default:
-    return std::nullopt;
+    return BatteryState{
+        .percent = std::nullopt,
+        .charging = false,
+        .status = BatteryStatus::Unknown,
+    };
   }
 }
 

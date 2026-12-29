@@ -243,6 +243,12 @@ std::string format_control_list_reply(
     reply += ',';
     reply += jsonl_bool_field("charging", status && status->charging);
     reply += ',';
+    reply += jsonl_string_field(
+        "battery_status",
+        status && status->battery_status
+            ? battery_status_name(*status->battery_status)
+            : std::string_view());
+    reply += ',';
     reply += jsonl_bool_field("headset", status && status->headset);
     reply += ',';
     reply += jsonl_bool_field("mic_muted", status && status->mic_muted);
